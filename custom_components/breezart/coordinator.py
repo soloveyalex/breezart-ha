@@ -235,8 +235,8 @@ from .const import (
     NOTIFY_EVENT_OVERHEAT,
     NOTIFY_EVENT_POWER_OFF,
     NOTIFY_EVENT_POWER_ON,
-    NOTIFY_OFFLINE_FAILURE_THRESHOLD,
     NOTIFY_POWER_COOLDOWN_SECONDS,
+    OFFLINE_TOLERANCE_SECONDS,
     PERSISTENT_NOTIFICATION_DOMAIN,
     POWER_OFF,
     POWER_ON,
@@ -2263,6 +2263,7 @@ class BreezartDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._has_initial_snapshot = False
         self._was_online = True
         self._consecutive_failures: int = 0
+        self._first_failure_ts: float | None = None
         self._prev_power: bool | None = None
         self._prev_overheat = False
         self._prev_freeze = False
@@ -2591,7 +2592,13 @@ class BreezartDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 data[KEY_HEATER_EFFICIENCY] = thermal.heater_efficiency_pct
                 data[KEY_TEMP_DELTA] = thermal.temp_delta_c
 
+                if self._first_failure_ts is not None:
+                    _LOGGER.info(
+                        "Breezart responded again after %.0f s",
+                        time.monotonic() - self._first_failure_ts,
+                    )
                 self._consecutive_failures = 0
+                self._first_failure_ts = None
                 self._sync_repair_issues(data)
                 await self._async_evaluate_notifications(data)
 
@@ -2610,22 +2617,35 @@ class BreezartDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self.client.disconnect()
                 raise ConfigEntryAuthFailed(f"Invalid remote access password: {err}") from err
             except (ConnectionError, OSError, TimeoutError, asyncio.IncompleteReadError) as err:
-                self._properties_loaded = False
-                self._cached_sensors = {}
-                await self.client.disconnect()
-                self._consecutive_failures += 1
-                if (
-                    self._was_online
-                    and self._consecutive_failures >= NOTIFY_OFFLINE_FAILURE_THRESHOLD
-                ):
-                    self._was_online = False
-                    if self.is_notification_enabled(KEY_NOTIFY_OFFLINE):
-                        await self._async_send_notification(NOTIFY_EVENT_OFFLINE)
-                raise UpdateFailed(f"Connection error: {err}") from err
+                return await self._async_handle_failure(f"Connection error: {err}", err)
             except Exception as err:
                 # Unparseable/short replies mean the stream can't be trusted: reconnect next poll.
-                self._properties_loaded = False
-                self._cached_sensors = {}
-                await self.client.disconnect()
-                raise UpdateFailed(f"Error communicating with Breezart: {err}") from err
+                return await self._async_handle_failure(f"Error communicating with Breezart: {err}", err)
+
+    async def _async_handle_failure(self, message: str, err: Exception) -> dict[str, Any]:
+        """Drop the connection, ride the failure out inside the tolerance window, report offline after it."""
+        self._properties_loaded = False
+        self._cached_sensors = {}
+        await self.client.disconnect()
+        self._consecutive_failures += 1
+        if not self.data:
+            # Nothing to show yet: setup must fail instead of holding an empty state.
+            raise UpdateFailed(message) from err
+        now = time.monotonic()
+        if self._first_failure_ts is None:
+            self._first_failure_ts = now
+            _LOGGER.warning(
+                "Breezart is not responding (%s); keeping the last state for up to %d s",
+                err,
+                OFFLINE_TOLERANCE_SECONDS,
+            )
+        outage_for = now - self._first_failure_ts
+        if outage_for < OFFLINE_TOLERANCE_SECONDS:
+            _LOGGER.debug("Breezart poll failed %.0f s into the tolerance window: %s", outage_for, err)
+            return self.data
+        if self._was_online:
+            self._was_online = False
+            if self.is_notification_enabled(KEY_NOTIFY_OFFLINE):
+                await self._async_send_notification(NOTIFY_EVENT_OFFLINE)
+        raise UpdateFailed(message) from err
 

@@ -2,6 +2,16 @@
 
 All notable changes to [breezart-ha](https://github.com/akmagcry-oss/breezart-ha) are documented in this file.
 
+## [1.4.3]
+
+### Changed
+- **Short Connection Drops No Longer Take the Entities Offline (`custom_components/breezart/coordinator.py`, `custom_components/breezart/const.py`, `tests/`)**:
+  - A single failed poll used to mark every entity `unavailable`, and two failed polls in a row sent the "Device offline" notification. The coordinator now rides failed polls out for `OFFLINE_TOLERANCE_SECONDS` (`60 s`), counted from the first failed one, and keeps the last state: the entities stay available and no notification is sent.
+  - Once the window has elapsed, the entities become `unavailable` and "Device offline" is sent once; the first successful poll afterwards restores the entities and sends "Device back online" as before.
+  - Protocol errors (`Error communicating with Breezart`) are ridden out the same way as connection errors and now also count towards `consecutive_failures` in the diagnostics.
+  - The first poll during setup still fails at once (`ConfigEntryNotReady`), so Home Assistant keeps retrying while the unit is unreachable, and a wrong password still starts the reauth flow immediately.
+  - Each outage start is logged as a warning, every swallowed failure as a debug line and the recovery as an info line with the outage length.
+
 ## [1.4.2]
 
 ### Fixed
