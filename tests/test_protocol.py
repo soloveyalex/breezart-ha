@@ -212,6 +212,38 @@ async def test_native_truncated_packets_raise_value_error(serve) -> None:
     await client.disconnect()
 
 
+async def test_native_freeze_hazard_follows_setpoint_and_alarm_bit(serve) -> None:
+    """Supply 4.9 °C at a 5 °C setpoint is not a freeze hazard; the controller's alarm bit is immediate."""
+    from custom_components.breezart.const import BIT_DANGER_FREEZE, KEY_DANGER_FREEZE, KEY_TEMPERATURE_TARGET
+
+    state_word = 0x41  # power on, no alarm bits
+
+    async def handler(reader, writer):
+        while req := await reader.read(100):
+            if req.decode().strip().startswith("VSens"):
+                # supply 4.9 °C, outdoor -10.0 °C, water 50.0 °C
+                writer.write(
+                    f"VSens_{_hex16(49)}_28_{_hex16(210)}_2d_{_hex16(-100)}_50_{_hex16(500)}_"
+                    "fb07_fb07_fb07_5_6_fb07_fb07".encode()
+                )
+            else:
+                # VSt07: heating, current and target temperature 5 °C
+                writer.write(f"VSt07_{state_word:x}_1_505_0_33_80_0_0_0_OK".encode())
+            await writer.drain()
+
+    client = BreezartTCPClient("127.0.0.1", await serve(handler), timeout=1)
+    await client.connect()
+    await client.get_sensors()
+    state = await client.get_state()
+    assert state[KEY_TEMPERATURE_TARGET] == 5.0
+    assert state[KEY_DANGER_FREEZE] is False
+
+    state_word |= 1 << BIT_DANGER_FREEZE
+    state = await client.get_state()
+    assert state[KEY_DANGER_FREEZE] is True
+    await client.disconnect()
+
+
 async def test_modbus_invalid_mbap_header_rejected(serve) -> None:
     """A corrupted or non-Modbus MBAP header (bad protocol ID or length) raises ValueError and drops connection."""
 
@@ -343,6 +375,56 @@ async def test_modbus_optional_block_failure_counter_resets(serve) -> None:
     assert await client._read_optional_block(MODBUS_IR_FAN_BLOCK_START, 4, "fan") == [0, 1, 2, 3]
     assert MODBUS_IR_FAN_BLOCK_START not in client._optional_failures
     assert MODBUS_IR_FAN_BLOCK_START not in client._unsupported_blocks
+    await client.disconnect()
+
+
+async def test_modbus_freeze_hazard_follows_setpoint_and_alarm_bit(serve) -> None:
+    """Modbus readings follow the same rule: 4.9 °C at a 5 °C setpoint is fine, the alarm bit is immediate."""
+    from custom_components.breezart.const import (
+        KEY_DANGER_FREEZE,
+        KEY_TEMPERATURE_TARGET,
+        MODBUS_ALARM_BIT_FREEZE,
+        MODBUS_HC_HEAT,
+        MODBUS_HR_BLOCK_START,
+        MODBUS_IR_SENSORS_BLOCK_START,
+        MODBUS_IR_STATUS_BLOCK_START,
+        MODBUS_STATUS_BIT_POWER,
+    )
+
+    errors_low = 0  # INPUT[19]: controller alarm bitmap
+
+    async def handler(reader, writer):
+        while True:
+            try:
+                frame = await reader.readexactly(12)
+            except asyncio.IncompleteReadError:
+                return
+            tx_id, _, _, unit, func, addr, count = struct.unpack(">HHHBBHH", frame)
+            if addr == MODBUS_HR_BLOCK_START:  # HOLDING[0..8]: target 5.0 °C, Working, Heat
+                values = [3000, 50, 450, 1, 0, 0, 0, MODBUS_HC_HEAT, 0]
+            elif addr == MODBUS_IR_STATUS_BLOCK_START:  # INPUT[10..23]: on, control point 5.0 °C
+                values = [1, 1 << MODBUS_STATUS_BIT_POWER, 0, 50, 0, 450, 0, 3000, 0, errors_low, 0, 0, 0, 0]
+            elif addr == MODBUS_IR_SENSORS_BLOCK_START:  # INPUT[50..71]: supply 4.9 °C, outdoor -10 °C
+                values = [49, 0, 400, 0, 210, 0, 400, 0, -100 & 0xFFFF, 0, 800, 0, 500, 0, 0, 0, 0, 0, 0, 0, 50, 350]
+            else:  # optional blocks (fan power, filter pollution) are not available
+                values = None
+            if values is None:
+                pdu = bytes([func | 0x80, 0x02])
+            else:
+                pdu = bytes([func, count * 2]) + struct.pack(f">{count}H", *values)
+            writer.write(struct.pack(">HHHB", tx_id, 0, len(pdu) + 1, unit) + pdu)
+            await writer.drain()
+
+    client = BreezartModbusClient("127.0.0.1", await serve(handler), timeout=1)
+    await client.connect()
+    await client.get_sensors()
+    state = await client.get_state()
+    assert state[KEY_TEMPERATURE_TARGET] == 5.0
+    assert state[KEY_DANGER_FREEZE] is False
+
+    errors_low = 1 << MODBUS_ALARM_BIT_FREEZE
+    state = await client.get_state()
+    assert state[KEY_DANGER_FREEZE] is True
     await client.disconnect()
 
 

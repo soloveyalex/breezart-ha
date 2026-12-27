@@ -88,7 +88,9 @@ from .const import (
     ERROR_PREFIX,
     EVENT_BREEZART_NOTIFICATION,
     FILTER_POLLUTION_REPLACE_MAX,
+    FREEZE_CONFIRM_SECONDS,
     FREEZE_OUTDOOR_TEMP_THRESHOLD,
+    FREEZE_SETPOINT_TOLERANCE,
     FREEZE_SUPPLY_TEMP_THRESHOLD,
     HEX_FORMAT_LOWER,
     HEX_ZERO,
@@ -381,6 +383,7 @@ def _detect_freeze_hazard(
     hw_freeze_flag: bool,
     power: bool,
     mode: int,
+    temp_target: float | None,
     control_temp: float | None,
     supply_temp: float | None,
     outdoor_temp: float | None,
@@ -389,11 +392,16 @@ def _detect_freeze_hazard(
     """Return True if hardware freeze alarm is set or temperatures indicate freeze hazard."""
     if hw_freeze_flag:
         return True
-    if supply_temp is not None and supply_temp < FREEZE_SUPPLY_TEMP_THRESHOLD:
+    # A hazard needs both: below the fixed limit, and more than FREEZE_SETPOINT_TOLERANCE under the
+    # setpoint. The lowest setpoint equals that limit, and a regulator holding it reads just below.
+    supply_floor = FREEZE_SUPPLY_TEMP_THRESHOLD
+    if power and temp_target is not None:
+        supply_floor = min(supply_floor, temp_target - FREEZE_SETPOINT_TOLERANCE)
+    if supply_temp is not None and supply_temp < supply_floor:
         return True
     if water_temp is not None and water_temp < FREEZE_SUPPLY_TEMP_THRESHOLD:
         return True
-    if power and control_temp is not None and control_temp < FREEZE_SUPPLY_TEMP_THRESHOLD:
+    if power and control_temp is not None and control_temp < supply_floor:
         return True
     if (
         power
@@ -403,6 +411,31 @@ def _detect_freeze_hazard(
     ):
         return True
     return False
+
+
+class FreezeHazardDetector:
+    """Debounce the software freeze hazard: raise it once it has persisted and clear it once it has been gone."""
+
+    def __init__(self) -> None:
+        self._active: bool = False
+        self._condition: bool = False
+        self._condition_since: float | None = None
+
+    def update(self, now: float, *, hw_freeze_flag: bool, **readings: Any) -> bool:
+        """Return the debounced hazard for one poll; the controller's own alarm is raised at once."""
+        condition = _detect_freeze_hazard(hw_freeze_flag=hw_freeze_flag, **readings)
+        if condition != self._condition:
+            self._condition = condition
+            self._condition_since = now
+        if hw_freeze_flag:
+            self._active = True
+        elif (
+            condition != self._active
+            and self._condition_since is not None
+            and now - self._condition_since >= FREEZE_CONFIRM_SECONDS
+        ):
+            self._active = condition
+        return self._active
 
 
 @dataclass(frozen=True)
@@ -583,6 +616,7 @@ class BreezartTCPClient:
         self._last_temp_supply: float | None = None
         self._last_temp_outdoor: float | None = None
         self._last_temp_water: float | None = None
+        self._freeze = FreezeHazardDetector()
 
     @property
     def is_connected(self) -> bool:
@@ -823,10 +857,12 @@ class BreezartTCPClient:
         time_part = parts[VST07_IDX_TIME] if len(parts) > VST07_IDX_TIME else None
         sched = decode_native_schedule_state(parts[VST07_IDX_MODE], time_part)
         power = bool(pwr_btn_state)
-        danger_freeze = _detect_freeze_hazard(
+        danger_freeze = self._freeze.update(
+            time.monotonic(),
             hw_freeze_flag=bit_danger_freeze,
             power=power,
             mode=mode,
+            temp_target=float(temper_target),
             control_temp=float(tempr),
             supply_temp=self._last_temp_supply,
             outdoor_temp=self._last_temp_outdoor,
@@ -1009,6 +1045,7 @@ class BreezartModbusClient:
         self._last_temp_supply: float | None = None
         self._last_temp_outdoor: float | None = None
         self._last_temp_water: float | None = None
+        self._freeze = FreezeHazardDetector()
 
         preset = get_model_preset(model)
         self._user_temp_min: int | None = int(temp_min) if temp_min is not None else None
@@ -1431,10 +1468,12 @@ class BreezartModbusClient:
         else:
             mode = MODE_VENT
 
-        danger_freeze = _detect_freeze_hazard(
+        danger_freeze = self._freeze.update(
+            time.monotonic(),
             hw_freeze_flag=hw_freeze_flag,
             power=power,
             mode=mode,
+            temp_target=temp_target,
             control_temp=cur_t,
             supply_temp=self._last_temp_supply,
             outdoor_temp=self._last_temp_outdoor,
