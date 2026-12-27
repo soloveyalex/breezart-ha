@@ -283,7 +283,7 @@ MOBILE_APP_SERVICE_PREFIX: Final[str] = "mobile_app_"
 EVENT_BREEZART_NOTIFICATION: Final[str] = "breezart_notification"
 NOTIFY_COOLDOWN_SECONDS: Final[float] = 30.0
 NOTIFY_POWER_COOLDOWN_SECONDS: Final[float] = 10.0
-NOTIFY_OFFLINE_FAILURE_THRESHOLD: Final[int] = 2
+OFFLINE_TOLERANCE_SECONDS: Final[int] = 60  # ride out failed polls this long before entities go offline
 
 KEY_NOTIFY_OVERHEAT: Final[str] = "notify_overheat"
 KEY_NOTIFY_FREEZE: Final[str] = "notify_freeze"
