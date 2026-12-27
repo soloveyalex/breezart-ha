@@ -348,6 +348,8 @@ MIN_ALLOWED_VAV_ZONES: Final[int] = 0
 MAX_ALLOWED_VAV_ZONES: Final[int] = 20
 FREEZE_SUPPLY_TEMP_THRESHOLD: Final[float] = 5.0
 FREEZE_OUTDOOR_TEMP_THRESHOLD: Final[float] = 0.0
+FREEZE_SETPOINT_TOLERANCE: Final[float] = 0.5  # °C a running unit may sit below its setpoint
+FREEZE_CONFIRM_SECONDS: Final[float] = 60.0  # the hazard must hold this long to raise or clear it
 
 # UnitState protocol codes & canonical state keys
 UNIT_STATE_OFF: Final[int] = 0
