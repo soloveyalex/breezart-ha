@@ -1,2 +1,5 @@
 # Latest Home Assistant (Python 3.14). Bumped by Dependabot.
 pytest-homeassistant-custom-component==0.13.375
+# habluetooth 10 dropped util.recover_adapter, which the harness above patches for every test, so
+# every test errors at setup. Keep the version homeassistant itself pins until the harness adapts.
+habluetooth==7.1.2
