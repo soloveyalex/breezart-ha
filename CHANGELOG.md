@@ -2,6 +2,14 @@
 
 All notable changes to [breezart-ha](https://github.com/akmagcry-oss/breezart-ha) are documented in this file.
 
+## [1.4.2]
+
+### Fixed
+- **Freeze Hazard No Longer Flaps at the Minimum Setpoint (`custom_components/breezart/coordinator.py`, `custom_components/breezart/const.py`, `tests/`)**:
+  - The software freeze hazard compared supply and control temperatures against a fixed `+5.0 °C`, which is also the lowest allowed setpoint. A unit holding 5 °C reads 4.9/5.0 on its 0.1 °C supply sensor, so `binary_sensor.*_freeze_hazard`, the push notification and the critical Repairs issue flipped on every 30-second sensor refresh.
+  - While the unit is running, the supply and control levels now sit `FREEZE_SETPOINT_TOLERANCE` (`0.5 °C`) below the requested setpoint when that is lower than the fixed threshold. Higher setpoints keep the `+5.0 °C` level, and a switched-off unit is unchanged.
+  - Added `FreezeHazardDetector`, used by both protocol clients: the software condition must hold for `FREEZE_CONFIRM_SECONDS` (`60 s`) before the hazard is raised and must be absent for the same time before it clears, so single samples no longer raise or drop the alert. The controller's own freeze alarm bit is still reported immediately.
+
 ## [1.4.1]
 
 ### Changed
